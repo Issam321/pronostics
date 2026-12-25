@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>توقع الماتش</title>
+<style>
+  :root{--bg:#f4f5f7;--card:#fff;--ink:#15181d;--mut:#6b7280;--line:#e3e6ea;
+        --acc:#0f766e;--acc-soft:#e6f4f1;--warn:#8a5a00;--warn-bg:#fff7e6}
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0}
+  body{background:var(--bg);color:var(--ink);line-height:1.65;-webkit-text-size-adjust:100%;
+       font-family:system-ui,-apple-system,"Segoe UI",Tahoma,"Noto Naskh Arabic",sans-serif}
+  .wrap{max-width:640px;margin:0 auto;padding:18px 14px 44px}
+  h1{font-size:21px;margin:2px 0 6px}
+  .sub{color:var(--mut);font-size:13px;margin:0 0 16px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;
+        padding:14px;margin:0 0 12px}
+  label{display:block;font-size:14px;font-weight:600;margin:0 0 6px}
+  .field{margin:0 0 14px}
+  input[type=text],input[type=date]{width:100%;font:inherit;font-size:16px;padding:11px 12px;
+        border:1px solid var(--line);border-radius:10px;background:#fbfbfc;color:inherit}
+  input:focus{outline:2px solid var(--acc-soft);border-color:var(--acc)}
+  .combo{position:relative}
+  .opts{position:absolute;z-index:20;inset-inline:0;top:calc(100% + 4px);max-height:270px;
+        overflow:auto;margin:0;padding:4px;list-style:none;background:#fff;border:1px solid var(--line);
+        border-radius:10px;box-shadow:0 10px 26px rgba(0,0,0,.12)}
+  .opts li{padding:10px;border-radius:8px;cursor:pointer;font-size:15px;display:flex;
+           justify-content:space-between;align-items:baseline;gap:10px}
+  .opts li:hover,.opts li.on{background:var(--acc-soft)}
+  .opts .en{color:var(--mut);font-size:12px;direction:ltr;white-space:nowrap}
+  .opts li.none{color:var(--mut);font-size:13px;cursor:default;line-height:1.5}
+  .opts li.none:hover{background:none}
+  .picked{font-size:13px;color:var(--acc);margin-top:6px;min-height:18px}
+  .go{width:100%;font:inherit;font-size:17px;font-weight:700;padding:14px;border:0;
+      border-radius:12px;background:var(--acc);color:#fff;margin-top:2px}
+  .go:active{opacity:.85}
+  h2{font-size:15px;margin:0 0 10px;color:var(--mut);font-weight:600}
+  .head{font-size:18px;font-weight:700;margin:0 0 2px}
+  .meta{font-size:13px;color:var(--mut);margin:0 0 14px}
+  .row{display:grid;grid-template-columns:minmax(88px,40%) 1fr 50px;gap:10px;align-items:center;margin:0 0 8px}
+  .row .k{font-size:14px}
+  .row .v{font-size:15px;font-weight:700;text-align:left}
+  .bar{height:10px;border-radius:6px;background:#eceef1;overflow:hidden}
+  .bar span{display:block;height:100%;background:var(--acc);border-radius:6px}
+  .chips{display:flex;gap:8px;flex-wrap:wrap}
+  .chip{border:1px solid var(--line);border-radius:12px;padding:8px 12px;background:#fbfbfc;
+        text-align:center;min-width:84px}
+  .chip b{display:block;font-size:19px;letter-spacing:.5px}
+  .chip span{font-size:12px;color:var(--mut)}
+  .two{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .box{border:1px solid var(--line);border-radius:12px;padding:10px 12px;background:#fbfbfc}
+  .box .t{font-size:13px;color:var(--mut);margin:0 0 4px}
+  .box .n{font-size:17px;font-weight:700;margin:0}
+  .box .s{font-size:12px;color:var(--mut);margin:2px 0 0}
+  .xg{display:flex;gap:10px;margin:12px 0 0}
+  .xg div{flex:1;text-align:center;border:1px solid var(--line);border-radius:12px;padding:8px}
+  .xg b{display:block;font-size:19px}
+  .xg span{font-size:12px;color:var(--mut)}
+  .note{font-size:13px;margin:12px 0 0;padding:10px 12px;border-radius:10px;
+        background:var(--warn-bg);color:var(--warn)}
+  .conf{font-size:13px;color:var(--ink);margin:12px 0 0;padding:10px 12px;border-radius:10px;
+        background:var(--acc-soft)}
+  .dis{font-size:12px;color:var(--mut);line-height:1.7}
+  .dis b{color:var(--ink)}
+  .err{font-size:14px;padding:12px;border-radius:10px;background:var(--warn-bg);color:var(--warn)}
+  [hidden]{display:none !important}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>توقع الماتش</h1>
+  <p class="sub">نموذج إحصائي (Dixon-Coles) مبني على نتائج الدوريات: إنجلترا، ألمانيا، إسبانيا.</p>
+
+  <form class="card" id="form" autocomplete="off">
+    <div class="field combo" id="homeWrap">
+      <label for="homeIn">الفريق المضيف (يلعب في داره)</label>
+      <input type="text" id="homeIn" placeholder="ابحث عن الفريق..." inputmode="search">
+      <ul class="opts" id="homeOpts" hidden></ul>
+      <div class="picked" id="homePick"></div>
+    </div>
+    <div class="field combo" id="awayWrap">
+      <label for="awayIn">الفريق الضيف</label>
+      <input type="text" id="awayIn" placeholder="ابحث عن الفريق..." inputmode="search">
+      <ul class="opts" id="awayOpts" hidden></ul>
+      <div class="picked" id="awayPick"></div>
+    </div>
+    <div class="field">
+      <label for="dateIn">تاريخ الماتش</label>
+      <input type="date" id="dateIn">
+      <div class="picked" id="dateHint"></div>
+    </div>
+    <button class="go" type="submit">احسب التوقع</button>
+  </form>
+
+  <div id="out"></div>
+
+  <div class="card dis" id="dis"></div>
+</div>
+
+<script id="engine">
+const DATA = {"leagues": {"E0": {"name": "الدوري الإنجليزي", "mu0": 0.233533, "home": 0.182419, "rho": -0.085454, "as_of": "2026-12-20", "xi": 0.0019, "ridge": 4.0, "matches": 2819}, "D1": {"name": "الدوري الألماني", "mu0": 0.310834, "home": 0.25603, "rho": -0.062447, "as_of": "2026-12-19", "xi": 0.0027, "ridge": 8.0, "matches": 2265}, "SP1": {"name": "الدوري الإسباني", "mu0": 0.080303, "home": 0.262833, "rho": -0.042474, "as_of": "2026-12-20", "xi": 0.0, "ridge": 8.0, "matches": 2831}}, "teams": [{"t": "Ein Frankfurt", "ar": "آينتراخت فرانكفورت", "lg": "D1", "a": 0.105144, "d": 0.068031, "n": 252}, {"t": "Bielefeld", "ar": "أرمينيا بيليفيلد", "lg": "D1", "a": -0.031468, "d": -0.005977, "n": 68}, {"t": "Augsburg", "ar": "أوغسبورغ", "lg": "D1", "a": 0.08477, "d": 0.048133, "n": 252}, {"t": "Elversberg", "ar": "إلفرسبيرغ", "lg": "D1", "a": 0.191834, "d": 0.134898, "n": 14}, {"t": "Paderborn", "ar": "بادربورن", "lg": "D1", "a": -0.047934, "d": 0.005363, "n": 48}, {"t": "Leverkusen", "ar": "باير ليفركوزن", "lg": "D1", "a": 0.335682, "d": -0.186033, "n": 252}, {"t": "Bayern Munich", "ar": "بايرن ميونخ", "lg": "D1", "a": 0.592916, "d": -0.345287, "n": 252}, {"t": "Bochum", "ar": "بوخوم", "lg": "D1", "a": -0.196777, "d": 0.105375, "n": 136}, {"t": "Dortmund", "ar": "بوروسيا دورتموند", "lg": "D1", "a": 0.192286, "d": -0.371016, "n": 252}, {"t": "M'gladbach", "ar": "بوروسيا مونشنغلادباخ", "lg": "D1", "a": -0.067542, "d": 0.112667, "n": 251}, {"t": "Darmstadt", "ar": "دارمشتات", "lg": "D1", "a": -0.129537, "d": 0.139129, "n": 34}, {"t": "St Pauli", "ar": "سانت باولي", "lg": "D1", "a": -0.42072, "d": -0.03723, "n": 68}, {"t": "Schalke 04", "ar": "شالكه 04", "lg": "D1", "a": -0.383736, "d": -0.000722, "n": 115}, {"t": "Stuttgart", "ar": "شتوتغارت", "lg": "D1", "a": 0.195168, "d": -0.060788, "n": 217}, {"t": "Greuther Furth", "ar": "غرويتر فورت", "lg": "D1", "a": -0.021066, "d": 0.019447, "n": 34}, {"t": "Freiburg", "ar": "فرايبورغ", "lg": "D1", "a": 0.078828, "d": -0.131928, "n": 251}, {"t": "Fortuna Dusseldorf", "ar": "فورتونا دوسلدورف", "lg": "D1", "a": -0.0024, "d": 0.001064, "n": 34}, {"t": "Wolfsburg", "ar": "فولفسبورغ", "lg": "D1", "a": -0.087073, "d": 0.075099, "n": 238}, {"t": "Werder Bremen", "ar": "فيردر بريمن", "lg": "D1", "a": -0.063254, "d": -0.002016, "n": 218}, {"t": "FC Koln", "ar": "كولن", "lg": "D1", "a": -0.044489, "d": -0.016731, "n": 218}, {"t": "RB Leipzig", "ar": "لايبزيغ", "lg": "D1", "a": 0.31324, "d": -0.089285, "n": 252}, {"t": "Mainz", "ar": "ماينز", "lg": "D1", "a": 0.026624, "d": 0.027901, "n": 252}, {"t": "Hamburg", "ar": "هامبورغ", "lg": "D1", "a": -0.23149, "d": 0.043059, "n": 48}, {"t": "Heidenheim", "ar": "هايدنهايم", "lg": "D1", "a": -0.154107, "d": 0.129505, "n": 102}, {"t": "Hoffenheim", "ar": "هوفنهايم", "lg": "D1", "a": 0.082345, "d": 0.03821, "n": 251}, {"t": "Holstein Kiel", "ar": "هولشتاين كيل", "lg": "D1", "a": -0.022167, "d": 0.179147, "n": 34}, {"t": "Hertha", "ar": "هيرتا برلين", "lg": "D1", "a": -0.035457, "d": 0.037065, "n": 136}, {"t": "Union Berlin", "ar": "يونيون برلين", "lg": "D1", "a": -0.259618, "d": 0.082919, "n": 251}, {"t": "Arsenal", "ar": "أرسنال", "lg": "E0", "a": 0.338675, "d": -0.547554, "n": 282}, {"t": "Aston Villa", "ar": "أستون فيلا", "lg": "E0", "a": 0.206139, "d": -0.066592, "n": 281}, {"t": "Ipswich", "ar": "إيبسويتش", "lg": "E0", "a": -0.194295, "d": 0.341224, "n": 54}, {"t": "Everton", "ar": "إيفرتون", "lg": "E0", "a": -0.122128, "d": -0.126475, "n": 282}, {"t": "Brighton", "ar": "برايتون", "lg": "E0", "a": 0.18716, "d": -0.2343, "n": 282}, {"t": "Brentford", "ar": "برينتفورد", "lg": "E0", "a": 0.208576, "d": -0.124441, "n": 206}, {"t": "Bournemouth", "ar": "بورنموث", "lg": "E0", "a": 0.094372, "d": -0.074322, "n": 206}, {"t": "Burnley", "ar": "بيرنلي", "lg": "E0", "a": -0.218826, "d": 0.215966, "n": 190}, {"t": "Chelsea", "ar": "تشيلسي", "lg": "E0", "a": 0.25491, "d": -0.036127, "n": 281}, {"t": "Tottenham", "ar": "توتنهام", "lg": "E0", "a": 0.038565, "d": -0.042147, "n": 282}, {"t": "Southampton", "ar": "ساوثهامبتون", "lg": "E0", "a": -0.375489, "d": 0.297932, "n": 190}, {"t": "Sunderland", "ar": "سندرلاند", "lg": "E0", "a": -0.205828, "d": -0.099672, "n": 54}, {"t": "Sheffield United", "ar": "شيفيلد يونايتد", "lg": "E0", "a": -0.238453, "d": 0.397751, "n": 114}, {"t": "Fulham", "ar": "فولهام", "lg": "E0", "a": -0.086403, "d": -0.083469, "n": 206}, {"t": "Crystal Palace", "ar": "كريستال بالاس", "lg": "E0", "a": -0.016115, "d": 0.083485, "n": 282}, {"t": "Coventry", "ar": "كوفنتري", "lg": "E0", "a": -0.1424, "d": 0.307469, "n": 16}, {"t": "Luton", "ar": "لوتون", "lg": "E0", "a": 0.024674, "d": 0.292909, "n": 38}, {"t": "Leeds", "ar": "ليدز", "lg": "E0", "a": 0.016119, "d": -0.194103, "n": 168}, {"t": "Leicester", "ar": "ليستر", "lg": "E0", "a": -0.197786, "d": 0.211026, "n": 190}, {"t": "Liverpool", "ar": "ليفربول", "lg": "E0", "a": 0.304678, "d": -0.218393, "n": 282}, {"t": "Man City", "ar": "مانشستر سيتي", "lg": "E0", "a": 0.427155, "d": -0.32864, "n": 282}, {"t": "Man United", "ar": "مانشستر يونايتد", "lg": "E0", "a": 0.143088, "d": 0.028276, "n": 282}, {"t": "Nott'm Forest", "ar": "نوتنغهام فورست", "lg": "E0", "a": -0.018661, "d": -0.10733, "n": 168}, {"t": "Norwich", "ar": "نورويتش", "lg": "E0", "a": -0.198011, "d": 0.168768, "n": 76}, {"t": "Newcastle", "ar": "نيوكاسل", "lg": "E0", "a": 0.193011, "d": -0.084917, "n": 282}, {"t": "Hull", "ar": "هال سيتي", "lg": "E0", "a": 0.039364, "d": -0.345724, "n": 16}, {"t": "Watford", "ar": "واتفورد", "lg": "E0", "a": -0.129383, "d": 0.122334, "n": 76}, {"t": "West Brom", "ar": "وست بروميتش", "lg": "E0", "a": -0.056073, "d": 0.065384, "n": 38}, {"t": "West Ham", "ar": "وست هام", "lg": "E0", "a": -0.020933, "d": 0.08086, "n": 266}, {"t": "Wolves", "ar": "وولفرهامبتون", "lg": "E0", "a": -0.255701, "d": 0.100823, "n": 266}, {"t": "Ath Bilbao", "ar": "أتلتيك بيلباو", "lg": "SP1", "a": 0.080143, "d": -0.250561, "n": 282}, {"t": "Ath Madrid", "ar": "أتلتيكو مدريد", "lg": "SP1", "a": 0.375378, "d": -0.36128, "n": 284}, {"t": "Alaves", "ar": "ألافيس", "lg": "SP1", "a": -0.147992, "d": 0.035696, "n": 245}, {"t": "Almeria", "ar": "ألميريا", "lg": "SP1", "a": 0.052273, "d": 0.264142, "n": 76}, {"t": "Osasuna", "ar": "أوساسونا", "lg": "SP1", "a": -0.0606, "d": -0.018272, "n": 283}, {"t": "Espanol", "ar": "إسبانيول", "lg": "SP1", "a": -0.082487, "d": 0.051156, "n": 207}, {"t": "Sevilla", "ar": "إشبيلية", "lg": "SP1", "a": 0.116347, "d": -0.127079, "n": 283}, {"t": "Elche", "ar": "إلتشي", "lg": "SP1", "a": -0.137145, "d": 0.088051, "n": 169}, {"t": "Eibar", "ar": "إيبار", "lg": "SP1", "a": -0.242109, "d": 0.028637, "n": 76}, {"t": "Barcelona", "ar": "برشلونة", "lg": "SP1", "a": 0.659924, "d": -0.322877, "n": 284}, {"t": "Valladolid", "ar": "بلد الوليد", "lg": "SP1", "a": -0.317031, "d": 0.171846, "n": 152}, {"t": "Girona", "ar": "جيرونا", "lg": "SP1", "a": 0.241062, "d": 0.030819, "n": 152}, {"t": "Getafe", "ar": "خيتافي", "lg": "SP1", "a": -0.264139, "d": -0.198842, "n": 283}, {"t": "La Coruna", "ar": "ديبورتيفو لاكورونيا", "lg": "SP1", "a": -0.028678, "d": 0.094334, "n": 17}, {"t": "Santander", "ar": "راسينغ سانتاندير", "lg": "SP1", "a": 0.144207, "d": 0.439964, "n": 17}, {"t": "Vallecano", "ar": "رايو فايكانو", "lg": "SP1", "a": -0.11172, "d": -0.062042, "n": 207}, {"t": "Oviedo", "ar": "ريال أوفييدو", "lg": "SP1", "a": -0.400192, "d": 0.093719, "n": 38}, {"t": "Betis", "ar": "ريال بيتيس", "lg": "SP1", "a": 0.184256, "d": -0.080222, "n": 282}, {"t": "Sociedad", "ar": "ريال سوسيداد", "lg": "SP1", "a": 0.126079, "d": -0.138466, "n": 284}, {"t": "Real Madrid", "ar": "ريال مدريد", "lg": "SP1", "a": 0.535042, "d": -0.475853, "n": 284}, {"t": "Celta", "ar": "سيلتا فيغو", "lg": "SP1", "a": 0.056068, "d": -0.014661, "n": 283}, {"t": "Granada", "ar": "غرناطة", "lg": "SP1", "a": 0.028167, "d": 0.170749, "n": 152}, {"t": "Valencia", "ar": "فالنسيا", "lg": "SP1", "a": 0.002358, "d": -0.024743, "n": 283}, {"t": "Villarreal", "ar": "فياريال", "lg": "SP1", "a": 0.367651, "d": -0.082665, "n": 283}, {"t": "Cadiz", "ar": "قادش", "lg": "SP1", "a": -0.309586, "d": 0.016217, "n": 152}, {"t": "Las Palmas", "ar": "لاس بالماس", "lg": "SP1", "a": -0.170267, "d": 0.010925, "n": 76}, {"t": "Leganes", "ar": "ليغانيس", "lg": "SP1", "a": -0.217521, "d": 0.011217, "n": 76}, {"t": "Levante", "ar": "ليفانتي", "lg": "SP1", "a": 0.078612, "d": 0.177171, "n": 169}, {"t": "Malaga", "ar": "مالقا", "lg": "SP1", "a": -0.191452, "d": 0.468137, "n": 17}, {"t": "Mallorca", "ar": "مايوركا", "lg": "SP1", "a": -0.146528, "d": -0.009867, "n": 228}, {"t": "Huesca", "ar": "هويسكا", "lg": "SP1", "a": -0.220119, "d": 0.01465, "n": 38}], "backtest": {"n": 4722, "model_ll": 0.9864, "market_ll": 0.9637}, "built": "2026-12-25 22:14"};
+const MAXG = 10;
+const FACT = [1,1,2,6,24,120,720,5040,40320,362880,3628800];
+
+function pois(k, l){ return Math.exp(-l + k*Math.log(l) - Math.log(FACT[k])); }
+
+/* Dixon-Coles score matrix, same maths as the Python model:
+   lam = exp(mu0 + att_home + def_away + home), mu = exp(mu0 + att_away + def_home),
+   low-score correction (tau) on 0-0, 0-1, 1-0, 1-1, then normalise. */
+function predict(home, away){
+  const L = DATA.leagues[home.lg];
+  const lam = Math.exp(L.mu0 + home.a + away.d + L.home);
+  const mu  = Math.exp(L.mu0 + away.a + home.d);
+  const M = [], cells = [];
+  let sum = 0;
+  for (let i = 0; i <= MAXG; i++){
+    M[i] = [];
+    for (let j = 0; j <= MAXG; j++){
+      let v = pois(i, lam) * pois(j, mu);
+      if (i === 0 && j === 0) v *= 1 - lam*mu*L.rho;
+      else if (i === 0 && j === 1) v *= 1 + lam*L.rho;
+      else if (i === 1 && j === 0) v *= 1 + mu*L.rho;
+      else if (i === 1 && j === 1) v *= 1 - L.rho;
+      if (v < 0) v = 0;
+      M[i][j] = v; sum += v;
+    }
+  }
+  let pH = 0, pD = 0, pA = 0, over = 0, btts = 0;
+  for (let i = 0; i <= MAXG; i++){
+    for (let j = 0; j <= MAXG; j++){
+      const p = M[i][j] / sum;
+      if (i > j) pH += p; else if (i === j) pD += p; else pA += p;
+      if (i + j >= 3) over += p;
+      if (i >= 1 && j >= 1) btts += p;
+      cells.push([i, j, p]);
+    }
+  }
+  const t = pH + pD + pA;
+  cells.sort((x, y) => y[2] - x[2]);
+  return {pH: pH/t, pD: pD/t, pA: pA/t, over: over, under: 1 - over, btts: btts,
+          lam: lam, mu: mu, scores: cells.slice(0, 3)};
+}
+
+function teamByName(name){
+  const n = String(name || '').toLowerCase();
+  return DATA.teams.find(x => x.t.toLowerCase() === n) ||
+         DATA.teams.find(x => (x.ar && x.ar === name)) || null;
+}
+</script>
+
+<script>
+(function(){
+  const $ = id => document.getElementById(id);
+  const homeIn = $('homeIn'), awayIn = $('awayIn'), dateIn = $('dateIn');
+  const state = {home: null, away: null};
+
+  const label = t => t.ar || t.t;
+  const leagueOf = t => (DATA.leagues[t.lg] || {}).name || t.lg;
+  const PC = '٪';
+  const MONTHS = ['يناير','فبراير','مارس','أبريل','ماي','يونيو',
+                  'يوليوز','غشت','شتنبر','أكتوبر','نونبر','دجنبر'];
+  const fmtDate = d => { const p = String(d).split('-'); return (+p[2]) + ' ' + MONTHS[+p[1]-1] + ' ' + p[0]; };
+
+  function todayISO(){
+    const d = new Date();
+    return new Date(d.getTime() - d.getTimezoneOffset()*60000).toISOString().slice(0,10);
+  }
+
+  function norm(s){
+    return String(s || '').toLowerCase()
+      .replace(/[\u064B-\u0652\u0640]/g, '')   /* حركات وتطويل */
+      .replace(/[أإآ]/g, 'ا').replace(/ى/g, 'ي').replace(/ة/g, 'ه')
+      .replace(/[^a-z0-9\u0600-\u06FF ]/g, ' ')
+      .replace(/\s+/g, ' ').trim();
+  }
+
+  function search(q){
+    const nq = norm(q);
+    if (!nq) return [];
+    const out = [];
+    for (const t of DATA.teams){
+      const ar = norm(t.ar), en = norm(t.t);
+      let score = -1;
+      if (ar === nq || en === nq) score = 0;
+      else if (ar.startsWith(nq) || en.startsWith(nq)) score = 1;
+      else if (ar.includes(nq) || en.includes(nq)) score = 2;
+      if (score >= 0) out.push([score, t]);
+    }
+    out.sort((x, y) => x[0] - y[0] || label(x[1]).localeCompare(label(y[1]), 'ar'));
+    return out.slice(0, 9).map(x => x[1]);
+  }
+
+  function renderOpts(side){
+    const inp = side === 'home' ? homeIn : awayIn;
+    const ul  = side === 'home' ? $('homeOpts') : $('awayOpts');
+    const res = search(inp.value);
+    ul.innerHTML = '';
+    if (!inp.value.trim()){ ul.hidden = true; return; }
+    if (!res.length){
+      const li = document.createElement('li');
+      li.className = 'none';
+      li.textContent = 'لا يوجد فريق بهذا الاسم. التطبيق يغطي دوريات إنجلترا وألمانيا وإسبانيا فقط.';
+      ul.appendChild(li); ul.hidden = false; return;
+    }
+    for (const t of res){
+      const li = document.createElement('li');
+      li.innerHTML = '<span></span><span class="en"></span>';
+      li.firstChild.textContent = label(t);
+      li.lastChild.textContent = t.t + ' · ' + leagueOf(t);
+      li.addEventListener('mousedown', ev => { ev.preventDefault(); choose(side, t); });
+      li.addEventListener('touchstart', ev => { ev.preventDefault(); choose(side, t); }, {passive:false});
+      ul.appendChild(li);
+    }
+    ul.hidden = false;
+  }
+
+  function choose(side, t){
+    state[side] = t;
+    const inp = side === 'home' ? homeIn : awayIn;
+    const pk  = side === 'home' ? $('homePick') : $('awayPick');
+    inp.value = label(t);
+    pk.textContent = 'المختار: ' + label(t) + ' · ' + t.t + ' (' + leagueOf(t) + ')';
+    (side === 'home' ? $('homeOpts') : $('awayOpts')).hidden = true;
+    inp.blur();
+  }
+
+  ['home','away'].forEach(side => {
+    const inp = side === 'home' ? homeIn : awayIn;
+    inp.addEventListener('input', () => { state[side] = null;
+      (side === 'home' ? $('homePick') : $('awayPick')).textContent = '';
+      renderOpts(side); });
+    inp.addEventListener('focus', () => renderOpts(side));
+    inp.addEventListener('blur', () => setTimeout(() => {
+      (side === 'home' ? $('homeOpts') : $('awayOpts')).hidden = true; }, 140));
+  });
+
+  function pct3(p){
+    const raw = p.map(x => x*100);
+    const fl = raw.map(Math.floor);
+    let rem = 100 - fl.reduce((s,x) => s + x, 0);
+    const order = raw.map((x,i) => [x - fl[i], i]).sort((a,b) => b[0] - a[0]);
+    for (let k = 0; k < rem; k++) fl[order[k % 3][1]]++;
+    return fl;
+  }
+  const p1 = x => (Math.round(x*1000)/10).toFixed(1).replace('.0','') + PC;
+
+
+  function showError(msg){
+    $('out').innerHTML = '<div class="card"><div class="err">' + msg + '</div></div>';
+  }
+
+  function run(){
+    const h = state.home, a = state.away;
+    if (!h || !a){ showError('اختر الفريقين من القائمة أولاً.'); return; }
+    if (h.t === a.t){ showError('اختر فريقين مختلفين.'); return; }
+    if (h.lg !== a.lg){
+      showError('الفريقان من دوريين مختلفين. النموذج مُدرَّب على كل دوري على حدة، ' +
+                'فلا يعطي توقعاً لمقابلة بين فريقين من دوريين مختلفين.');
+      return;
+    }
+    const date = dateIn.value || todayISO();
+    if (typeof showDate === 'function') showDate();
+    const r = predict(h, a);
+    const L = DATA.leagues[h.lg];
+    const per = pct3([r.pH, r.pD, r.pA]);
+
+    const row = (k, p) =>
+      '<div class="row"><span class="k">' + k + '</span>' +
+      '<span class="bar"><span style="width:' + Math.max(1, Math.round(p*100)) + '%"></span></span>' +
+      '<span class="v">' + Math.round(p*100) + '%</span></div>';
+
+    let html = '';
+    html += '<div class="card">';
+    html += '<p class="head">' + label(h) + ' <span style="color:#9aa1aa">×</span> ' + label(a) + '</p>';
+    html += '<p class="meta">' + L.name + ' · ' + fmtDate(date) + '</p>';
+    html += '<h2>احتمالات النتيجة (1X2)</h2>';
+    html += '<div class="row"><span class="k">فوز ' + label(h) + '</span>' +
+            '<span class="bar"><span style="width:' + Math.max(1, Math.round(r.pH*100)) + '%"></span></span>' +
+            '<span class="v">' + per[0] + PC + '</span></div>';
+    html += '<div class="row"><span class="k">تعادل</span>' +
+            '<span class="bar"><span style="width:' + Math.max(1, Math.round(r.pD*100)) + '%"></span></span>' +
+            '<span class="v">' + per[1] + PC + '</span></div>';
+    html += '<div class="row"><span class="k">فوز ' + label(a) + '</span>' +
+            '<span class="bar"><span style="width:' + Math.max(1, Math.round(r.pA*100)) + '%"></span></span>' +
+            '<span class="v">' + per[2] + PC + '</span></div>';
+
+    html += '<h2 style="margin-top:18px">أكثر ثلاث نتائج ترجيحاً</h2><div class="chips">';
+    for (const s of r.scores){
+      html += '<div class="chip"><b>' + s[0] + '-' + s[1] + '</b><span>' + p1(s[2]) + '</span></div>';
+    }
+    html += '</div>';
+
+    html += '<div class="two" style="margin-top:16px">';
+    html += '<div class="box"><p class="t">أكثر من 2.5 هدف</p><p class="n">' + Math.round(r.over*100) + PC + '</p>' +
+            '<p class="s">أقل من 2.5: ' + (100 - Math.round(r.over*100)) + PC + '</p></div>';
+    html += '<div class="box"><p class="t">الفريقان يسجلان</p><p class="n">' + Math.round(r.btts*100) + PC + '</p>' +
+            '<p class="s">لا: ' + (100 - Math.round(r.btts*100)) + PC + '</p></div>';
+    html += '</div>';
+
+    html += '<div class="xg">';
+    html += '<div><b>' + r.lam.toFixed(2) + '</b><span>أهداف ' + label(h) + '</span></div>';
+    html += '<div><b>' + r.mu.toFixed(2) + '</b><span>أهداف ' + label(a) + '</span></div>';
+    html += '<div><b>' + (r.lam + r.mu).toFixed(2) + '</b><span>المجموع المتوقع</span></div>';
+    html += '</div>';
+
+    const top = Math.max(r.pH, r.pD, r.pA);
+    let conf;
+    if (top >= 0.6) conf = 'الثقة: عالية نسبياً (أعلى احتمال ' + Math.round(top*100) + PC + ').';
+    else if (top >= 0.45) conf = 'الثقة: متوسطة (أعلى احتمال ' + Math.round(top*100) + PC + ').';
+    else conf = 'الثقة: ضعيفة (أعلى احتمال ' + Math.round(top*100) + PC + ' فقط، والماتش متقارب).';
+    html += '<p class="conf">' + conf +
+            ' الموديل في الاختبار كان أضعف من أسعار المراهنات، فهذا تقدير ماشي ضمانة.</p>';
+
+    const notes = [];
+    if (date > L.as_of){
+      const dd = Math.round((new Date(date) - new Date(L.as_of)) / 86400000);
+      if (dd > 14) notes.push('التقييمات محسوبة من النتائج حتى ' + fmtDate(L.as_of) + '، وهذا التاريخ بعدها بـ ' +
+        dd + ' يوم. الماتشات الجديدة بعد هذا التاريخ غير مشمولة، فالتوقع أضعف.');
+    }
+    if (date < L.as_of){
+      notes.push('هذا التاريخ قبل آخر تقييم (' + fmtDate(L.as_of) + ')، والتقييمات فيها نتائج لُعبت بعده. ' +
+                 'استعمل هذا كتوقع، ماشي كاختبار نظيف للموديل.');
+    }
+    for (const t of [h, a]){
+      if (t.n < 30) notes.push('تقييم ' + label(t) + ' مبني على ' + t.n + ' ماتش فقط في هذه البيانات، ' +
+        'والنموذج يقرّبه من المتوسط، فثقته فيه أقل.');
+    }
+    if (notes.length) html += '<p class="note">' + notes.join(' ') + '</p>';
+    html += '</div>';
+    $('out').innerHTML = html;
+  }
+
+  $('form').addEventListener('submit', ev => { ev.preventDefault(); run(); });
+
+  /* رقم الهاتف: تعبئة مسبقة عبر الرابط، مثل ?home=Arsenal&away=Chelsea&date=2026-12-27 */
+  const q = new URLSearchParams(location.search);
+  if (q.get('home')){ const t = teamByName(q.get('home')); if (t) choose('home', t); }
+  if (q.get('away')){ const t = teamByName(q.get('away')); if (t) choose('away', t); }
+  dateIn.value = q.get('date') || todayISO();
+  const showDate = () => { $('dateHint').textContent =
+    dateIn.value ? 'التاريخ: ' + fmtDate(dateIn.value) : ''; };
+  dateIn.addEventListener('change', showDate);
+  dateIn.addEventListener('input', showDate);
+  showDate();
+  if (q.get('home') && q.get('away')) run();
+
+  const B = DATA.backtest;
+  $('dis').innerHTML =
+    '<b>كن صريحاً مع نفسك:</b> هذه احتمالات نموذج إحصائي، ماشي تنبؤات مؤكدة. ' +
+    'في الاختبار على ' + B.n.toLocaleString('en') + ' ماتش حقيقية، كان الموديل أضعف من أسعار المراهنات ' +
+    '(لوغ-لوس ' + B.model_ll + ' مقابل ' + B.market_ll + ' لأسعار الإغلاق). ' +
+    'يعني هو تقدير معقول للفرص، لكنه لا يهزم السوق ولا يضمن أي نتيجة. ' +
+    'البيانات: football-data.co.uk. التقييمات محسوبة من النتائج حتى ' +
+    fmtDate(Object.values(DATA.leagues).map(l => l.as_of).sort().pop()) + '.';
+})();
+</script>
+</body>
+</html>
