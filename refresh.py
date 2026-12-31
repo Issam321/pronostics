@@ -212,15 +212,37 @@ def build_league(lg, seasons, as_of=None):
     for i in ia:
         played[i] += 1
     as_of_date = dt.date.fromordinal(int(dates.max()))
-    teams_out = [{'t': t, 'ar': TEAM_AR.get(t, ''), 'lg': lg,
+    teams_out = [{'t': t, 'ar': TEAM_AR.get(t, ''), 'lg': lg, 'i': i,
                   'a': round(float(p['attack'][i]), 6),
                   'd': round(float(p['defence'][i]), 6),
                   'n': int(played[i])} for t, i in ti.items()]
+
+    # results for the reasoning panel: current season + the one before it
+    def _sstart(code):
+        return dt.date(2000 + int(code[:2]), 7, 1)
+    sstarts = sorted((_sstart(s), s) for s in seasons)
+    order = [code for _, code in sstarts]
+
+    def _season_of(d):
+        cur = order[0]
+        for st, code in sstarts:
+            if d >= st:
+                cur = code
+        return cur
+
+    tagged = [(r, _season_of(r[0])) for r in rows]
+    cur_code = tagged[-1][1] if tagged else order[-1]
+    keep = set(order[max(0, order.index(cur_code) - 1):])
+    ep = dt.date(1970, 1, 1)
+    match_rows = [[(r[0] - ep).days, ti[r[1]], ti[r[2]], int(r[3]), int(r[4])]
+                  for r, c in tagged if c in keep]
+    season_day = (sstarts[order.index(cur_code)][0] - ep).days
+
     return {'teams': teams_out,
             'league': {'name': LEAGUE_AR[lg], 'mu0': round(p['mu0'], 6),
                        'home': round(p['home'], 6), 'rho': round(p['rho'], 6),
                        'as_of': as_of_date.isoformat(), 'xi': XI[lg], 'ridge': RIDGE[lg],
-                       'matches': int(len(rows))}}
+                       'matches': int(len(rows)), 'ss': season_day, 'm': match_rows}}
 
 
 # ----------------------------------------------------------------- html -----
@@ -290,6 +312,28 @@ TEMPLATE = r'''<!DOCTYPE html>
   .dis{font-size:12px;color:var(--mut);line-height:1.7}
   .dis b{color:var(--ink)}
   .err{font-size:14px;padding:12px;border-radius:10px;background:var(--warn-bg);color:var(--warn)}
+  /* --- لوحة خطوات الحساب --- */
+  .think .tk{display:flex;align-items:center;gap:9px;font-size:15px;font-weight:700;margin:0 0 4px}
+  .think .tk i{width:9px;height:9px;border-radius:50%;background:var(--acc);
+               box-shadow:0 0 0 4px var(--acc-soft);display:inline-block;flex:0 0 auto}
+  .think .tsub{font-size:12.5px;color:var(--mut);margin:0 0 14px;line-height:1.6}
+  ol.steps{list-style:none;margin:0;padding:0}
+  ol.steps li{position:relative;padding:0 24px 13px 0;opacity:0;transform:translateY(4px);
+              animation:stepIn .26s ease forwards}
+  ol.steps li:before{content:'';position:absolute;right:5px;top:6px;width:8px;height:8px;
+              border-radius:50%;background:var(--acc);border:2px solid var(--acc-soft)}
+  ol.steps li:after{content:'';position:absolute;right:10px;top:18px;bottom:0;width:1px;
+              background:var(--line)}
+  ol.steps li:last-child{padding-bottom:0}
+  ol.steps li:last-child:after{display:none}
+  ol.steps .st{font-size:14px;font-weight:700;margin:0 0 3px}
+  ol.steps .sd{font-size:13px;color:var(--mut);line-height:1.65}
+  ol.steps .sd b{color:var(--ink);font-weight:700}
+  .tag{font-size:11px;color:var(--warn);background:var(--warn-bg);border-radius:6px;
+       padding:1px 6px;margin-inline-start:6px;font-weight:600;white-space:nowrap}
+  .res{opacity:0;transition:opacity .25s ease}
+  .res.on{opacity:1}
+  @keyframes stepIn{to{opacity:1;transform:none}}
   [hidden]{display:none !important}
 </style>
 </head>
@@ -364,8 +408,9 @@ function predict(home, away){
   }
   const t = pH + pD + pA;
   cells.sort((x, y) => y[2] - x[2]);
+  const all = cells.map(c => [c[0], c[1], c[2] / t]);
   return {pH: pH/t, pD: pD/t, pA: pA/t, over: over, under: 1 - over, btts: btts,
-          lam: lam, mu: mu, scores: cells.slice(0, 3)};
+          lam: lam, mu: mu, scores: all.slice(0, 3), all: all};
 }
 
 function teamByName(name){
@@ -476,6 +521,186 @@ function teamByName(name){
     $('out').innerHTML = '<div class="card"><div class="err">' + msg + '</div></div>';
   }
 
+  /* ---------- لوحة خطوات الحساب ---------- */
+  const TABLES = {}, BYIDX = {};
+  for (const t of DATA.teams){ if (t.i != null){ (BYIDX[t.lg] = BYIDX[t.lg] || {})[t.i] = t; } }
+
+  const dayDMY = d => { const x = new Date(d * 86400000), p = n => String(n).padStart(2, '0');
+    return p(x.getUTCDate()) + '/' + p(x.getUTCMonth() + 1) + '/' + x.getUTCFullYear(); };
+  const teamAt = (lg, i) => (BYIDX[lg] || {})[i] || null;
+  const nameAt = (lg, i) => { const t = teamAt(lg, i); return t ? label(t) : '—'; };
+  const matchesOf = lg => (DATA.leagues[lg] || {}).m || [];
+
+  function tableOf(lg){
+    if (TABLES[lg]) return TABLES[lg];
+    const m = matchesOf(lg), ss = (DATA.leagues[lg] || {}).ss, t = {};
+    const row = i => t[i] || (t[i] = {i: i, p: 0, w: 0, d: 0, l: 0, gf: 0, ga: 0, pts: 0});
+    for (const x of m){
+      if (ss != null && x[0] < ss) continue;
+      const h = row(x[1]), a = row(x[2]);
+      h.p++; a.p++;
+      h.gf += x[3]; h.ga += x[4]; a.gf += x[4]; a.ga += x[3];
+      if (x[3] > x[4]){ h.w++; h.pts += 3; a.l++; }
+      else if (x[3] < x[4]){ a.w++; a.pts += 3; h.l++; }
+      else { h.d++; a.d++; h.pts++; a.pts++; }
+    }
+    const arr = Object.keys(t).map(k => t[k]).sort((x, y) =>
+      y.pts - x.pts || ((y.gf - y.ga) - (x.gf - x.ga)) || (y.gf - x.gf) || (x.i - y.i));
+    arr.forEach((r, k) => { r.pos = k + 1; });
+    TABLES[lg] = arr;
+    return arr;
+  }
+
+  function formOf(lg, idx, n){
+    const m = matchesOf(lg), out = [];
+    for (let k = m.length - 1; k >= 0 && out.length < n; k--){
+      const x = m[k];
+      if (x[1] === idx) out.push({opp: x[2], gf: x[3], ga: x[4], home: true});
+      else if (x[2] === idx) out.push({opp: x[1], gf: x[4], ga: x[3], home: false});
+    }
+    return out;
+  }
+
+  function h2hOf(lg, i, j, n){
+    const m = matchesOf(lg), out = [];
+    for (let k = m.length - 1; k >= 0 && out.length < n; k--){
+      const x = m[k];
+      if ((x[1] === i && x[2] === j) || (x[1] === j && x[2] === i)) out.push(x);
+    }
+    return out;
+  }
+
+  function simulateMatch(cells, n){
+    const cum = []; let s = 0;
+    for (const c of cells){ s += c[2]; cum.push(s); }
+    let hw = 0, dr = 0, aw = 0; const tally = {};
+    for (let k = 0; k < n; k++){
+      const u = Math.random() * s;
+      let lo = 0, hi = cum.length - 1;
+      while (lo < hi){ const mid = (lo + hi) >> 1; if (cum[mid] < u) lo = mid + 1; else hi = mid; }
+      const c = cells[lo];
+      if (c[0] > c[1]) hw++; else if (c[0] === c[1]) dr++; else aw++;
+      const key = c[0] + '-' + c[1];
+      tally[key] = (tally[key] || 0) + 1;
+    }
+    let best = null;
+    for (const k in tally) if (best === null || tally[k] > tally[best]) best = k;
+    return {hw: hw, dr: dr, aw: aw, n: n, top: best, topN: best === null ? 0 : tally[best]};
+  }
+
+  function thinkSteps(h, a, date, r, L){
+    const pc = x => Math.round(x * 100) + PC;
+    const out = [];
+    const lg = h.lg;
+
+    out.push({t: 'تحميل الماتش',
+      d: label(h) + ' × ' + label(a) + ' · ' + L.name + ' · ' + fmtDate(date) +
+         '<br>التقييمات محسوبة من النتائج حتى <b>' + fmtDate(L.as_of) + '</b>، على ' +
+         L.matches.toLocaleString('en') + ' ماتش.'});
+
+    const tb = tableOf(lg);
+    const line = t => {
+      const row = tb.find(x => x.i === t.i);
+      if (!row || !row.p) return label(t) + ': ماكاينش فالترتيب ديال هاد الموسم فالبيانات.';
+      return label(t) + ': <b>' + row.pos + '</b> · ' + row.pts + ' نقطة ف ' + row.p +
+             ' ماتش (' + row.w + 'ف ' + row.d + 'ت ' + row.l + 'خ)';
+    };
+    out.push({t: 'الترتيب <span class="tag">للمعلومات، ماشي مدخلة فالحساب</span>',
+      d: line(h) + '<br>' + line(a)});
+
+    const h2h = h2hOf(lg, h.i, a.i, 4);
+    let hd;
+    if (!h2h.length){
+      hd = 'ماكاينش مواجهات بيناتهم فآخر موسمين فالبيانات.';
+    } else {
+      let wh = 0, wd = 0, wa = 0;
+      for (const x of h2h){
+        const hg = x[1] === h.i ? x[3] : x[4], ag = x[1] === h.i ? x[4] : x[3];
+        if (hg > ag) wh++; else if (hg < ag) wa++; else wd++;
+      }
+      hd = 'من آخر ' + (h2h.length === 1 ? 'مواجهة وحدة' : h2h.length + ' مواجهات') +
+           ': <b>' + wh + '</b> فوز ' + label(h) + '، ' +
+           wd + ' تعادل، <b>' + wa + '</b> فوز ' + label(a) + '.<br>' +
+           h2h.map(x => dayDMY(x[0]) + ': ' + nameAt(lg, x[1]) + ' <bdi dir="ltr">' + x[3] +
+                   '-' + x[4] + '</bdi> ' + nameAt(lg, x[2])).join('<br>');
+    }
+    out.push({t: 'المواجهات المباشرة <span class="tag">للمعلومات، ماشي مدخلة فالحساب</span>', d: hd});
+
+    const sg = v => '<bdi dir="ltr">' + (v > 0 ? '+' : '') + v.toFixed(2) + '</bdi>';
+    out.push({t: 'القوة الهجومية والدفاعية',
+      d: label(h) + ': هجوم <b>' + sg(h.a) + '</b> · دفاع <b>' + sg(h.d) + '</b><br>' +
+         label(a) + ': هجوم <b>' + sg(a.a) + '</b> · دفاع <b>' + sg(a.d) + '</b><br>' +
+         'الهجوم الموجب كيعني كيسجل أكثر من متوسط الدوري، والدفاع السالب كيعني كيستقبل أقل. ' +
+         'منهم طلع: <b>' + r.lam.toFixed(2) + '</b> هدف متوقع لـ' + label(h) + ' و<b>' +
+         r.mu.toFixed(2) + '</b> لـ' + label(a) + '.'});
+
+    const fx = (t, arr) => {
+      if (!arr.length) return label(t) + ': ماكاينش ماتشات كافية فالبيانات.';
+      let pts = 0, gf = 0, ga = 0, str = '';
+      for (const g of arr){
+        gf += g.gf; ga += g.ga;
+        if (g.gf > g.ga){ pts += 3; str += 'ف '; }
+        else if (g.gf === g.ga){ pts += 1; str += 'ت '; }
+        else str += 'خ ';
+      }
+      return label(t) + ': <b>' + pts + '/' + (arr.length * 3) + '</b> · ' + str.trim() +
+             ' · ' + gf + ' هدف مسجل، ' + ga + ' متسجل عليه';
+    };
+    out.push({t: 'الديناميكية (آخر 5 ماتشات)',
+      d: fx(h, formOf(lg, h.i, 5)) + '<br>' + fx(a, formOf(lg, a.i, 5)) +
+         '<br>النموذج كيرجّح الماتشات الجديدة أكثر من القديمة (معامل التلاشي ' + L.xi + ')، ' +
+         'فالفورم داخلة فالحساب غير بشكل غير مباشر.'});
+
+    const sim = simulateMatch(r.all, 10000);
+    out.push({t: 'محاكاة الماتش 10,000 مرة',
+      d: 'جرّبنا الماتش 10,000 مرة انطلاقاً من نفس التوزيع: ' + label(h) + ' ربح ف <b>' +
+         Math.round(sim.hw / sim.n * 100) + PC + '</b>، تعادل ' + Math.round(sim.dr / sim.n * 100) + PC +
+         '، ' + label(a) + ' ربح ف <b>' + Math.round(sim.aw / sim.n * 100) + PC + '</b>. ' +
+         'النتيجة اللي تكررت أكثر: <b>' + sim.top + '</b> (' +
+         Math.round(sim.topN / sim.n * 100) + PC + ').'});
+
+    const per = pct3([r.pH, r.pD, r.pA]);
+    out.push({t: 'الاحتمالات والنتيجة الأقرب',
+      d: 'فوز ' + label(h) + ' <b>' + per[0] + PC + '</b> · تعادل <b>' + per[1] + PC +
+         '</b> · فوز ' + label(a) + ' <b>' + per[2] + PC + '</b>.<br>النتيجة الأقرب: <b><bdi dir="ltr">' +
+         r.scores[0][0] + '-' + r.scores[0][1] + '</bdi></b> بـ' + p1(r.scores[0][2]) +
+         '. هاد الأرقام هي الحساب المباشر للتوزيع، والمحاكاة كتعطيها ±1٪.'});
+
+    const picks = [
+      {k: 'فوز ' + label(h), p: r.pH},
+      {k: 'تعادل', p: r.pD},
+      {k: 'فوز ' + label(a), p: r.pA}
+    ].sort((x, y) => y.p - x.p);
+    const dbl = [
+      {k: label(h) + ' أو تعادل', p: r.pH + r.pD},
+      {k: label(h) + ' أو ' + label(a), p: r.pH + r.pA},
+      {k: 'تعادل أو ' + label(a), p: r.pD + r.pA}
+    ].sort((x, y) => y.p - x.p);
+    out.push({t: 'الثقة',
+      d: 'الاختيار الأول: <b>' + picks[0].k + '</b> · الثقة <b>' + Math.round(picks[0].p * 100) + PC +
+         '</b>.<br>هاد الرقم هو نفس احتمال الاختيار الأول، ماشي رقم زايد عليه. ' +
+         'أقوى اختيار مزدوج: ' + dbl[0].k + ' بـ' + Math.round(dbl[0].p * 100) + PC + '.<br>' +
+         'حتى 60٪ كتعني أن 4 من 10 ماتشات بحال هادا كيخرجو عكس التوقع.'});
+
+    return out;
+  }
+
+  let seq = 0;
+  function playSteps(steps){
+    const my = ++seq, ul = $('steps');
+    if (!ul) return;
+    ul.innerHTML = '';
+    const step = k => {
+      if (my !== seq) return;
+      const s = steps[k], li = document.createElement('li');
+      li.innerHTML = '<p class="st">' + s.t + '</p><p class="sd">' + s.d + '</p>';
+      ul.appendChild(li);
+      if (k + 1 < steps.length) setTimeout(() => step(k + 1), 95);
+      else { const res = $('res'); if (res) res.classList.add('on'); }
+    };
+    step(0);
+  }
+
   function run(){
     const h = state.home, a = state.away;
     if (!h || !a){ showError('اختر الفريقين من القائمة أولاً.'); return; }
@@ -513,7 +738,8 @@ function teamByName(name){
 
     html += '<h2 style="margin-top:18px">أكثر ثلاث نتائج ترجيحاً</h2><div class="chips">';
     for (const s of r.scores){
-      html += '<div class="chip"><b>' + s[0] + '-' + s[1] + '</b><span>' + p1(s[2]) + '</span></div>';
+      html += '<div class="chip"><b><bdi dir="ltr">' + s[0] + '-' + s[1] + '</bdi></b><span>' +
+              p1(s[2]) + '</span></div>';
     }
     html += '</div>';
 
@@ -554,7 +780,17 @@ function teamByName(name){
     }
     if (notes.length) html += '<p class="note">' + notes.join(' ') + '</p>';
     html += '</div>';
-    $('out').innerHTML = html;
+
+    const steps = thinkSteps(h, a, date, r, L);
+    $('out').innerHTML =
+      '<div class="card think">' +
+        '<p class="tk"><i></i>خطوات الحساب</p>' +
+        '<p class="tsub">هادشي اللي كيدير الموديل قبل ما يعطيك التوقع. ماشي ذكاء اصطناعي كي«يفكر»: ' +
+        'حساب على نتائج ماتشات حقيقية، وأي حد عندو نفس المعطيات كيوصل لنفس النتيجة.</p>' +
+        '<ol class="steps" id="steps"></ol>' +
+      '</div>' +
+      '<div class="res" id="res">' + html + '</div>';
+    playSteps(steps);
   }
 
   $('form').addEventListener('submit', ev => { ev.preventDefault(); run(); });
