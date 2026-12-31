@@ -667,9 +667,9 @@ function teamByName(name){
          '. هاد الأرقام هي الحساب المباشر للتوزيع، والمحاكاة كتعطيها ±1٪.'});
 
     const picks = [
-      {k: 'فوز ' + label(h), p: r.pH},
-      {k: 'تعادل', p: r.pD},
-      {k: 'فوز ' + label(a), p: r.pA}
+      {k: 'فوز ' + label(h), p: r.pH, n: per[0]},
+      {k: 'تعادل', p: r.pD, n: per[1]},
+      {k: 'فوز ' + label(a), p: r.pA, n: per[2]}
     ].sort((x, y) => y.p - x.p);
     const dbl = [
       {k: label(h) + ' أو تعادل', p: r.pH + r.pD},
@@ -677,7 +677,7 @@ function teamByName(name){
       {k: 'تعادل أو ' + label(a), p: r.pD + r.pA}
     ].sort((x, y) => y.p - x.p);
     out.push({t: 'الثقة',
-      d: 'الاختيار الأول: <b>' + picks[0].k + '</b> · الثقة <b>' + Math.round(picks[0].p * 100) + PC +
+      d: 'الاختيار الأول: <b>' + picks[0].k + '</b> · الثقة <b>' + picks[0].n + PC +
          '</b>.<br>هاد الرقم هو نفس احتمال الاختيار الأول، ماشي رقم زايد عليه. ' +
          'أقوى اختيار مزدوج: ' + dbl[0].k + ' بـ' + Math.round(dbl[0].p * 100) + PC + '.<br>' +
          'حتى 60٪ كتعني أن 4 من 10 ماتشات بحال هادا كيخرجو عكس التوقع.'});
