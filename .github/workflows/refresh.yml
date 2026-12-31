@@ -22,7 +22,11 @@ jobs:
         run: pip install -r requirements.txt
 
       - name: Refit ratings and rebuild the page
-        run: python refresh.py --out index.html
+        env:
+          ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
+        run: |
+          if [ -n "${ODDS_API_KEY:-}" ]; then echo "odds key: present"; else echo "odds key: absent"; fi
+          python refresh.py --out index.html
 
       - name: Commit the rebuilt page
         run: |
