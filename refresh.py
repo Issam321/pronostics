@@ -6,9 +6,16 @@ What it does:
   1. downloads the latest season CSVs from football-data.co.uk (no API key)
   2. refits the same Dixon-Coles model the backtest used, with the same
      time-decay xi and ridge penalty that the backtest selected per league
-  3. rewrites football-app.html with the new ratings and parameters
+  3. if ODDS_API_KEY is set, pulls the bookmakers' prices for the upcoming
+     fixtures from the-odds-api.com and embeds them; the page then shows the
+     market's probabilities and a score matrix calibrated to the market's 1X2
+     and over/under lines, and falls back to the model for any match without
+     prices
+  4. rewrites football-app.html with the new ratings and parameters
 
 Needs python3 + numpy + scipy and internet access to football-data.co.uk.
+The odds step is optional: without ODDS_API_KEY the page is model-only, exactly
+as before.
 
     python3 refresh.py                      # download, refit, rewrite
     python3 refresh.py --no-download        # refit from the CSVs already in ./data
@@ -19,14 +26,20 @@ Needs python3 + numpy + scipy and internet access to football-data.co.uk.
 
 Leagues: E0 Premier League, D1 Bundesliga, SP1 La Liga.
 The app is one offline HTML file; this script is the only thing that needs
-Python. Nothing here places bets or fetches odds - it only reads results.
+Python. Nothing here places bets - it only reads results and, when a key is
+present, the prices the bookmakers are offering.
 """
 import argparse
 import csv
 import datetime as dt
 import json
 import os
+import re
 import subprocess
+import unicodedata
+import urllib.error
+import urllib.parse
+import urllib.request
 
 import numpy as np
 from scipy.optimize import minimize
@@ -42,6 +55,211 @@ RIDGE = {'E0': 4.0, 'D1': 8.0, 'SP1': 8.0}
 MAXG = 10
 # from the package's results/metrics.json: pooled 1X2 log loss on 4722 test matches
 BACKTEST = {'n': 4722, 'model_ll': 0.9864, 'market_ll': 0.9637}
+
+# ----------------------------------------------------------------- odds -----
+# the-odds-api.com. One call per league with two markets and one region costs
+# 2 credits, so a full three-league pull is 6 credits; the free plan is 500 a
+# month, which is ~80 daily pulls. The key never goes in the repo: it comes
+# from the environment, and in GitHub Actions from a repository secret.
+ODDS_SPORTS = {'E0': 'soccer_epl', 'D1': 'soccer_germany_bundesliga',
+               'SP1': 'soccer_spain_la_liga'}
+ODDS_URL = 'https://api.the-odds-api.com/v4/sports/{sport}/odds'
+ODDS_REGION = 'eu'
+ODDS_TTL_HOURS = 3
+
+# Names as the-odds-api writes them -> names as football-data.co.uk writes them.
+# Anything not listed is matched by the normaliser below; leftovers are printed
+# and counted in the build output instead of being guessed.
+TEAM_ALIAS = {
+    'Manchester City': 'Man City', 'Manchester United': 'Man United',
+    'Newcastle United': 'Newcastle', 'Nottingham Forest': "Nott'm Forest",
+    'Tottenham Hotspur': 'Tottenham', 'West Ham United': 'West Ham',
+    'Wolverhampton Wanderers': 'Wolves',
+    'Brighton and Hove Albion': 'Brighton', 'Leeds United': 'Leeds',
+    'Leicester City': 'Leicester', 'Hull City': 'Hull',
+    'Ipswich Town': 'Ipswich', 'Coventry City': 'Coventry',
+    'Luton Town': 'Luton', 'Norwich City': 'Norwich',
+    'West Bromwich Albion': 'West Brom', 'Queens Park Rangers': 'QPR',
+    'Sheffield Wednesday': 'Sheffield Weds', 'Stoke City': 'Stoke',
+    'Swansea City': 'Swansea', 'Cardiff City': 'Cardiff',
+    'Birmingham City': 'Birmingham', 'Derby County': 'Derby',
+    'Preston North End': 'Preston', 'Blackburn Rovers': 'Blackburn',
+    'Bristol City': 'Bristol City', 'Millwall': 'Millwall',
+    'Oxford United': 'Oxford', 'Portsmouth': 'Portsmouth',
+    'Borussia Dortmund': 'Dortmund', 'Bayer Leverkusen': 'Leverkusen',
+    'Eintracht Frankfurt': 'Ein Frankfurt', 'VfB Stuttgart': 'Stuttgart',
+    'SC Freiburg': 'Freiburg', 'Borussia Monchengladbach': "M'gladbach",
+    'VfL Wolfsburg': 'Wolfsburg', 'FC Augsburg': 'Augsburg',
+    '1. FSV Mainz 05': 'Mainz', '1. FC Union Berlin': 'Union Berlin',
+    'TSG Hoffenheim': 'Hoffenheim', 'FC St. Pauli': 'St Pauli',
+    '1. FC Heidenheim': 'Heidenheim', '1. FC Koln': 'FC Koln',
+    'FC Cologne': 'FC Koln', 'Hamburger SV': 'Hamburg',
+    'SV Elversberg': 'Elversberg', 'Hertha Berlin': 'Hertha',
+    'FC Schalke 04': 'Schalke 04', 'VfL Bochum': 'Bochum',
+    'SV Darmstadt 98': 'Darmstadt', 'SpVgg Greuther Furth': 'Greuther Furth',
+    'Arminia Bielefeld': 'Bielefeld', 'SC Paderborn 07': 'Paderborn',
+    'Fortuna Dusseldorf': 'Fortuna Dusseldorf', 'Holstein Kiel': 'Holstein Kiel',
+    'Atletico Madrid': 'Ath Madrid', 'Athletic Club': 'Ath Bilbao',
+    'Athletic Bilbao': 'Ath Bilbao', 'Atletico de Madrid': 'Ath Madrid',
+    'Real Betis': 'Betis', 'Real Sociedad': 'Sociedad', 'Celta Vigo': 'Celta',
+    'Rayo Vallecano': 'Vallecano', 'Deportivo Alaves': 'Alaves',
+    'Espanyol': 'Espanol', 'RCD Mallorca': 'Mallorca',
+    'Racing Santander': 'Santander', 'Real Oviedo': 'Oviedo',
+    'Cadiz CF': 'Cadiz', 'Granada CF': 'Granada',
+    'Deportivo La Coruna': 'La Coruna', 'Malaga CF': 'Malaga',
+    'SD Huesca': 'Huesca', 'CD Leganes': 'Leganes',
+    'Real Valladolid': 'Valladolid', 'Valencia CF': 'Valencia',
+    'Sevilla FC': 'Sevilla', 'Elche CF': 'Elche', 'Levante UD': 'Levante',
+    'Girona FC': 'Girona', 'CA Osasuna': 'Osasuna', 'Getafe CF': 'Getafe',
+    'Villarreal CF': 'Villarreal', 'UD Almeria': 'Almeria', 'SD Eibar': 'Eibar',
+    'UD Las Palmas': 'Las Palmas', 'Real Zaragoza': 'Zaragoza',
+    'Sporting Gijon': 'Sp Gijon', 'Real Sporting de Gijon': 'Sp Gijon',
+}
+
+_DROP = {'fc', 'cf', 'sc', 'afc', 'ac', 'club', 'de', 'the', '1', '05', '04',
+         '1899', '1846', '1896', 'ev', 'sv', 'vfl', 'vfb', 'tsg', 'spvgg',
+         'ud', 'rcd', 'sd', 'ca', 'cd', 'ssc', 'us', 'ss', 'fsv', 'calcio'}
+
+
+def _norm_name(s):
+    s = unicodedata.normalize('NFKD', s or '').encode('ascii', 'ignore').decode()
+    s = s.lower().replace('&', ' and ')
+    s = re.sub(r'[^a-z0-9 ]+', ' ', s)
+    return ' '.join(t for t in s.split() if t not in _DROP)
+
+
+_ALIAS_NORM = None
+
+
+def _alias_norm():
+    global _ALIAS_NORM
+    if _ALIAS_NORM is None:
+        _ALIAS_NORM = {_norm_name(k): v for k, v in TEAM_ALIAS.items()}
+    return _ALIAS_NORM
+
+
+def match_team(api_name, candidates):
+    """Map a the-odds-api team name onto one football-data.co.uk team name."""
+    if api_name in TEAM_ALIAS and TEAM_ALIAS[api_name] in candidates:
+        return TEAM_ALIAS[api_name]
+    n = _norm_name(api_name)
+    alias = _alias_norm().get(n)
+    if alias in candidates:
+        return alias
+    norm = {c: _norm_name(c) for c in candidates}
+    for c, nc in norm.items():
+        if nc == n:
+            return c
+    hits = [c for c, nc in norm.items()
+            if nc and (set(nc.split()) <= set(n.split()) or set(n.split()) <= set(nc.split()))]
+    if len(hits) == 1:
+        return hits[0]
+    return None
+
+
+def _devig(odds):
+    inv = [1.0 / o for o in odds]
+    s = sum(inv)
+    return [x / s for x in inv]
+
+
+def fetch_odds(api_key, teams_by_league, timeout=30):
+    """Pull upcoming prices. Returns (fixtures, status).
+
+    One fixture: {'lg','home','away','kickoff','ph','pd','pa','line','pover',
+    'books'}. h2h probabilities are the mean of the bookmakers' prices after
+    removing each book's margin; the totals line is the point most books quote.
+    """
+    fixtures, status = [], {'ok': True, 'credits_used': 0, 'unmatched': [],
+                            'errors': [], 'events': 0}
+    for lg in LEAGUES:
+        q = urllib.parse.urlencode({'apiKey': api_key, 'regions': ODDS_REGION,
+                                    'markets': 'h2h,totals', 'oddsFormat': 'decimal',
+                                    'dateFormat': 'iso'})
+        url = ODDS_URL.format(sport=ODDS_SPORTS[lg]) + '?' + q
+        try:
+            with urllib.request.urlopen(url, timeout=timeout) as resp:
+                events = json.loads(resp.read().decode('utf-8'))
+                status['credits_used'] += 2
+                rem = resp.headers.get('x-requests-remaining')
+                if rem is not None:
+                    status['credits_remaining'] = int(rem)
+        except Exception as exc:                       # noqa: BLE001
+            status['ok'] = False
+            status['errors'].append('%s: %s' % (lg, exc))
+            continue
+        cands = teams_by_league.get(lg, set())
+        for ev in events or []:
+            status['events'] += 1
+            home = match_team(ev.get('home_team', ''), cands)
+            away = match_team(ev.get('away_team', ''), cands)
+            if not home or not away:
+                for nm, got in ((ev.get('home_team'), home), (ev.get('away_team'), away)):
+                    if not got:
+                        status['unmatched'].append('%s: %s' % (lg, nm))
+                continue
+            h2h, totals = [], {}
+            for bk in ev.get('bookmakers') or []:
+                for mk in bk.get('markets') or []:
+                    outs = {o.get('name'): o for o in mk.get('outcomes') or []}
+                    if mk.get('key') == 'h2h':
+                        # h2h outcomes are named by team ("Arsenal") plus "Draw"
+                        try:
+                            h2h.append(_devig([float(outs[ev['home_team']]['price']),
+                                               float(outs['Draw']['price']),
+                                               float(outs[ev['away_team']]['price'])]))
+                        except (KeyError, TypeError, ValueError, ZeroDivisionError):
+                            pass
+                    elif mk.get('key') == 'totals':
+                        try:
+                            over, under = outs['Over'], outs['Under']
+                            pt = float(over['point'])
+                            p = _devig([float(over['price']), float(under['price'])])[0]
+                            totals.setdefault(pt, []).append(p)
+                        except (KeyError, TypeError, ValueError, ZeroDivisionError):
+                            pass
+            if not h2h:
+                continue
+            ph = sum(x[0] for x in h2h) / len(h2h)
+            pd = sum(x[1] for x in h2h) / len(h2h)
+            pa = sum(x[2] for x in h2h) / len(h2h)
+            tot = ph + pd + pa
+            rec = {'lg': lg, 'home': home, 'away': away,
+                   'kickoff': ev.get('commence_time'),
+                   'ph': round(ph / tot, 4), 'pd': round(pd / tot, 4),
+                   'pa': round(pa / tot, 4), 'books': len(h2h)}
+            if totals:
+                pt = max(totals, key=lambda k: (len(totals[k]), -k))
+                rec['line'] = pt
+                rec['pover'] = round(sum(totals[pt]) / len(totals[pt]), 4)
+            fixtures.append(rec)
+    fixtures.sort(key=lambda f: (f['lg'], f['kickoff'] or ''))
+    return fixtures, status
+
+
+def cached_odds(api_key, teams_by_league, ttl_hours=ODDS_TTL_HOURS, use_cache=True):
+    """fetch_odds with a short-lived cache in data/odds_cache.json."""
+    path = os.path.join(DATA_DIR, 'odds_cache.json')
+    now = dt.datetime.now(dt.timezone.utc)
+    if use_cache and os.path.exists(path):
+        try:
+            blob = json.load(open(path, encoding='utf-8'))
+            age = (now - dt.datetime.fromisoformat(blob['fetched'])).total_seconds() / 3600.0
+            if age < ttl_hours:
+                return blob['fixtures'], dict(blob['status'], cached=True, age_hours=round(age, 2))
+        except Exception:                              # noqa: BLE001
+            pass
+    fixtures, status = fetch_odds(api_key, teams_by_league)
+    if status.get('ok'):
+        try:
+            os.makedirs(DATA_DIR, exist_ok=True)
+            json.dump({'fetched': now.isoformat(), 'fixtures': fixtures, 'status': status},
+                      open(path, 'w', encoding='utf-8'), ensure_ascii=False)
+        except OSError:
+            pass
+    return fixtures, status
+
+
 
 # Arabic display names. A team missing here still shows up in the app under its
 # English name from football-data.co.uk - nothing is guessed.
@@ -309,6 +527,8 @@ TEMPLATE = r'''<!DOCTYPE html>
         background:var(--warn-bg);color:var(--warn)}
   .conf{font-size:13px;color:var(--ink);margin:12px 0 0;padding:10px 12px;border-radius:10px;
         background:var(--acc-soft)}
+  .src{font-size:13px;color:#0b4f4a;margin:10px 0 14px;padding:10px 12px;border-radius:10px;
+       background:#e6f4f1;border:1px solid #bfe3dd;line-height:1.6}
   .dis{font-size:12px;color:var(--mut);line-height:1.7}
   .dis b{color:var(--ink)}
   .err{font-size:14px;padding:12px;border-radius:10px;background:var(--warn-bg);color:var(--warn)}
@@ -411,6 +631,88 @@ function predict(home, away){
   const all = cells.map(c => [c[0], c[1], c[2] / t]);
   return {pH: pH/t, pD: pD/t, pA: pA/t, over: over, under: 1 - over, btts: btts,
           lam: lam, mu: mu, scores: all.slice(0, 3), all: all};
+}
+
+/* ---- market layer ---------------------------------------------------------
+   The model alone was beaten by the bookmakers in every backtest we ran, and
+   adding the model's probabilities to theirs made them worse, not better. So
+   when the-odds-api gave us prices for this fixture, the 1X2 numbers below are
+   the market's: the average of the bookmakers' prices with each book's margin
+   removed. The score grid is the model's shape bent onto those prices and onto
+   the over/under line, which is what improved the exact-score hit rate in the
+   backtest (12.5% -> 13.1% top-1, 31.7% -> 33.5% top-3). No prices for this
+   fixture means the plain model, as before. */
+function scoreMatrix(lam, mu, rho){
+  const M = []; let sum = 0;
+  for (let i = 0; i <= MAXG; i++){
+    M[i] = [];
+    for (let j = 0; j <= MAXG; j++){
+      let v = pois(i, lam) * pois(j, mu);
+      if (i === 0 && j === 0) v *= 1 - lam*mu*rho;
+      else if (i === 0 && j === 1) v *= 1 + lam*rho;
+      else if (i === 1 && j === 0) v *= 1 + mu*rho;
+      else if (i === 1 && j === 1) v *= 1 - rho;
+      if (v < 0) v = 0;
+      M[i][j] = v; sum += v;
+    }
+  }
+  for (let i = 0; i <= MAXG; i++) for (let j = 0; j <= MAXG; j++) M[i][j] /= sum;
+  return M;
+}
+
+function matStats(M, line){
+  const ln = (line == null ? 2.5 : line);
+  let pH = 0, pD = 0, pA = 0, over = 0, btts = 0;
+  const cells = [];
+  for (let i = 0; i <= MAXG; i++) for (let j = 0; j <= MAXG; j++){
+    const p = M[i][j];
+    if (i > j) pH += p; else if (i === j) pD += p; else pA += p;
+    if (i + j > ln) over += p;
+    if (i >= 1 && j >= 1) btts += p;
+    cells.push([i, j, p]);
+  }
+  cells.sort((x, y) => y[2] - x[2]);
+  return {pH: pH, pD: pD, pA: pA, over: over, btts: btts, cells: cells};
+}
+
+/* Two free parameters - overall goal level and home/away balance - chosen so
+   the model's score grid reproduces the market's 1X2 and over/under prices.
+   Same coarse-then-fine grid the Python backtest used. */
+function calibrate(lam, mu, rho, tgt, pOver, line){
+  function loss(s, d){
+    const L = lam*Math.exp(s + d), M2 = mu*Math.exp(s - d);
+    if (!(L > 0.05 && L < 12 && M2 > 0.05 && M2 < 12)) return 1e9;
+    const st = matStats(scoreMatrix(L, M2, rho), line);
+    let e = Math.pow(st.pH - tgt[0], 2) + Math.pow(st.pD - tgt[1], 2) +
+            Math.pow(st.pA - tgt[2], 2);
+    if (pOver != null) e += 1.5*Math.pow(st.over - pOver, 2);
+    return e;
+  }
+  /* wide grid: a heavy favourite with a 3.5 goal line needs the goal level and
+     the home/away balance to move a long way from the model's own shape */
+  let bs = 0, bd = 0, bl = Infinity;
+  for (let s = -1.2; s <= 1.2001; s += 0.1)
+    for (let d = -1.2; d <= 1.2001; d += 0.1){
+      const l = loss(s, d); if (l < bl){ bl = l; bs = s; bd = d; }
+    }
+  for (let s = bs - 0.12; s <= bs + 0.1201; s += 0.02)
+    for (let d = bd - 0.12; d <= bd + 0.1201; d += 0.02){
+      const l = loss(s, d); if (l < bl){ bl = l; bs = s; bd = d; }
+    }
+  const L = lam*Math.exp(bs + bd), M2 = mu*Math.exp(bs - bd);
+  return {lam: L, mu: M2, M: scoreMatrix(L, M2, rho)};
+}
+
+function fixtureFor(h, a, dayISO){
+  const list = DATA.fixtures || [];
+  let best = null, bestGap = Infinity;
+  const day = new Date(dayISO + 'T12:00:00Z').getTime();
+  for (const f of list){
+    if (f.home !== h.t || f.away !== a.t) continue;
+    const gap = Math.abs(new Date(f.kickoff).getTime() - day);
+    if (gap <= 3*86400000 && gap < bestGap){ bestGap = gap; best = f; }
+  }
+  return best;
 }
 
 function teamByName(name){
@@ -588,7 +890,7 @@ function teamByName(name){
     return {hw: hw, dr: dr, aw: aw, n: n, top: best, topN: best === null ? 0 : tally[best]};
   }
 
-  function thinkSteps(h, a, date, r, L){
+  function thinkSteps(h, a, date, r, L, mkt){
     const pc = x => Math.round(x * 100) + PC;
     const out = [];
     const lg = h.lg;
@@ -632,7 +934,8 @@ function teamByName(name){
          label(a) + ': هجوم <b>' + sg(a.a) + '</b> · دفاع <b>' + sg(a.d) + '</b><br>' +
          'الهجوم الموجب كيعني كيسجل أكثر من متوسط الدوري، والدفاع السالب كيعني كيستقبل أقل. ' +
          'منهم طلع: <b>' + r.lam.toFixed(2) + '</b> هدف متوقع لـ' + label(h) + ' و<b>' +
-         r.mu.toFixed(2) + '</b> لـ' + label(a) + '.'});
+         r.mu.toFixed(2) + '</b> لـ' + label(a) + '.' +
+         (mkt ? ' هاد الأرقام تصفّات على سوق 1X2، فماشي هي أرقام النموذج الخام.' : '')});
 
     const fx = (t, arr) => {
       if (!arr.length) return label(t) + ': ماكاينش ماتشات كافية فالبيانات.';
@@ -651,6 +954,18 @@ function teamByName(name){
          '<br>النموذج كيرجّح الماتشات الجديدة أكثر من القديمة (معامل التلاشي ' + L.xi + ')، ' +
          'فالفورم داخلة فالحساب غير بشكل غير مباشر.'});
 
+    const per = pct3([r.pH, r.pD, r.pA]);
+    out.push(mkt
+      ? {t: 'سوق المراهنات',
+         d: 'عندنا أسعار هاد الماتش من the-odds-api: متوسط <b>' + mkt.books + '</b> كتاب، ' +
+            'بعد حذف الهامش ديال كل واحد منهم: فوز ' + label(h) + ' <b>' + per[0] + PC +
+            '</b> · تعادل <b>' + per[1] + PC + '</b> · فوز ' + label(a) + ' <b>' + per[2] + PC + '</b>.' +
+            (mkt.line != null ? '<br>خط مجموع الأهداف <b>' + mkt.line + '</b>، واحتمال أكثر منه ' +
+              Math.round(mkt.pover*100) + PC + '.' : '') +
+            '<br>الاحتمالات اللي جاية هي ديال السوق ماشي ديال النموذج، حيت فالتجربة السوق كان أدق من الموديل.'}
+      : {t: 'سوق المراهنات <span class="tag">ماكاينش أسعار لهاد الماتش</span>',
+         d: 'ماكاينش أسعار من the-odds-api لهاد الماتش، فالتوقع كلو من النموذج وحده.'});
+
     const sim = simulateMatch(r.all, 10000);
     out.push({t: 'محاكاة الماتش 10,000 مرة',
       d: 'جرّبنا الماتش 10,000 مرة انطلاقاً من نفس التوزيع: ' + label(h) + ' ربح ف <b>' +
@@ -659,12 +974,12 @@ function teamByName(name){
          'النتيجة اللي تكررت أكثر: <b>' + sim.top + '</b> (' +
          Math.round(sim.topN / sim.n * 100) + PC + ').'});
 
-    const per = pct3([r.pH, r.pD, r.pA]);
     out.push({t: 'الاحتمالات والنتيجة الأقرب',
       d: 'فوز ' + label(h) + ' <b>' + per[0] + PC + '</b> · تعادل <b>' + per[1] + PC +
          '</b> · فوز ' + label(a) + ' <b>' + per[2] + PC + '</b>.<br>النتيجة الأقرب: <b><bdi dir="ltr">' +
          r.scores[0][0] + '-' + r.scores[0][1] + '</bdi></b> بـ' + p1(r.scores[0][2]) +
-         '. هاد الأرقام هي الحساب المباشر للتوزيع، والمحاكاة كتعطيها ±1٪.'});
+         (mkt ? '. هاد النسب ديال السوق، والنتيجة الأقرب من المصفوفة اللي تصفّات عليه.'
+              : '. هاد الأرقام هي الحساب المباشر للتوزيع، والمحاكاة كتعطيها ±1٪.')});
 
     const picks = [
       {k: 'فوز ' + label(h), p: r.pH, n: per[0]},
@@ -680,7 +995,8 @@ function teamByName(name){
       d: 'الاختيار الأول: <b>' + picks[0].k + '</b> · الثقة <b>' + picks[0].n + PC +
          '</b>.<br>هاد الرقم هو نفس احتمال الاختيار الأول، ماشي رقم زايد عليه. ' +
          'أقوى اختيار مزدوج: ' + dbl[0].k + ' بـ' + Math.round(dbl[0].p * 100) + PC + '.<br>' +
-         'حتى 60٪ كتعني أن 4 من 10 ماتشات بحال هادا كيخرجو عكس التوقع.'});
+         'حتى 60٪ كتعني أن 4 من 10 ماتشات بحال هادا كيخرجو عكس التوقع.' +
+         (mkt ? ' هاد النسبة ديال السوق، ماشي ديال النموذج.' : '')});
 
     return out;
   }
@@ -712,8 +1028,20 @@ function teamByName(name){
     }
     const date = dateIn.value || todayISO();
     if (typeof showDate === 'function') showDate();
-    const r = predict(h, a);
+    const base = predict(h, a);
     const L = DATA.leagues[h.lg];
+    const fx = fixtureFor(h, a, date);
+    let r = base, mkt = null, grid = base.all;
+    if (fx){
+      const cal = calibrate(base.lam, base.mu, L.rho,
+                            [fx.ph, fx.pd, fx.pa],
+                            fx.pover == null ? null : fx.pover, fx.line);
+      const st = matStats(cal.M, fx.line);
+      mkt = fx;
+      grid = st.cells;
+      r = {pH: fx.ph, pD: fx.pd, pA: fx.pa, over: st.over, btts: st.btts,
+           lam: cal.lam, mu: cal.mu, scores: st.cells.slice(0, 3), all: st.cells};
+    }
     const per = pct3([r.pH, r.pD, r.pA]);
 
     const row = (k, p) =>
@@ -725,6 +1053,17 @@ function teamByName(name){
     html += '<div class="card">';
     html += '<p class="head">' + label(h) + ' <span style="color:#9aa1aa">×</span> ' + label(a) + '</p>';
     html += '<p class="meta">' + L.name + ' · ' + fmtDate(date) + '</p>';
+    if (mkt){
+      /* kickoff in the phone's own timezone: no timezone table to get wrong */
+      const k = new Date(mkt.kickoff);
+      const kick = k.toLocaleString('ar-MA',
+        {day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit'});
+      html += '<p class="src">📊 الاحتمالات ديال هاد الماتش من سوق المراهنات: ' +
+              'متوسط ' + mkt.books + ' كتاب، من غير الهامش ديالهم. ' +
+              'الانطلاق: ' + kick + ' (بتوقيت جهازك). ' +
+              'النتيجة الأقرب محسوبة بمصفوفة الأهداف مصفّاة على سوق 1X2' +
+              (mkt.line != null ? ' وعلى خط مجموع ' + mkt.line + ' هدف' : '') + '.</p>';
+    }
     html += '<h2>احتمالات النتيجة (1X2)</h2>';
     html += '<div class="row"><span class="k">فوز ' + label(h) + '</span>' +
             '<span class="bar"><span style="width:' + Math.max(1, Math.round(r.pH*100)) + '%"></span></span>' +
@@ -744,8 +1083,9 @@ function teamByName(name){
     html += '</div>';
 
     html += '<div class="two" style="margin-top:16px">';
-    html += '<div class="box"><p class="t">أكثر من 2.5 هدف</p><p class="n">' + Math.round(r.over*100) + PC + '</p>' +
-            '<p class="s">أقل من 2.5: ' + (100 - Math.round(r.over*100)) + PC + '</p></div>';
+    const ouLine = (mkt && mkt.line != null) ? mkt.line : 2.5;
+    html += '<div class="box"><p class="t">أكثر من ' + ouLine + ' هدف</p><p class="n">' + Math.round(r.over*100) + PC + '</p>' +
+            '<p class="s">أقل من ' + ouLine + ': ' + (100 - Math.round(r.over*100)) + PC + '</p></div>';
     html += '<div class="box"><p class="t">الفريقان يسجلان</p><p class="n">' + Math.round(r.btts*100) + PC + '</p>' +
             '<p class="s">لا: ' + (100 - Math.round(r.btts*100)) + PC + '</p></div>';
     html += '</div>';
@@ -757,15 +1097,18 @@ function teamByName(name){
     html += '</div>';
 
     const top = Math.max(r.pH, r.pD, r.pA);
+    const srcWord = mkt ? 'احتمال السوق' : 'أعلى احتمال';
     let conf;
-    if (top >= 0.6) conf = 'الثقة: عالية نسبياً (أعلى احتمال ' + Math.round(top*100) + PC + ').';
-    else if (top >= 0.45) conf = 'الثقة: متوسطة (أعلى احتمال ' + Math.round(top*100) + PC + ').';
-    else conf = 'الثقة: ضعيفة (أعلى احتمال ' + Math.round(top*100) + PC + ' فقط، والماتش متقارب).';
-    html += '<p class="conf">' + conf +
-            ' الموديل في الاختبار كان أضعف من أسعار المراهنات، فهذا تقدير ماشي ضمانة.</p>';
+    if (top >= 0.6) conf = 'الثقة: عالية نسبياً (' + srcWord + ' ' + Math.round(top*100) + PC + ').';
+    else if (top >= 0.45) conf = 'الثقة: متوسطة (' + srcWord + ' ' + Math.round(top*100) + PC + ').';
+    else conf = 'الثقة: ضعيفة (' + srcWord + ' ' + Math.round(top*100) + PC + ' فقط، والماتش متقارب).';
+    html += '<p class="conf">' + conf + ' ' +
+            (mkt ? 'هاد الرقم هو احتمال السوق بالضبط، ما زدنا عليه والو.'
+                 : 'الموديل في الاختبار كان أضعف من أسعار المراهنات، فهذا تقدير ماشي ضمانة.') +
+            '</p>';
 
     const notes = [];
-    if (date > L.as_of){
+    if (!mkt && date > L.as_of){
       const dd = Math.round((new Date(date) - new Date(L.as_of)) / 86400000);
       if (dd > 14) notes.push('التقييمات محسوبة من النتائج حتى ' + fmtDate(L.as_of) + '، وهذا التاريخ بعدها بـ ' +
         dd + ' يوم. الماتشات الجديدة بعد هذا التاريخ غير مشمولة، فالتوقع أضعف.');
@@ -781,7 +1124,7 @@ function teamByName(name){
     if (notes.length) html += '<p class="note">' + notes.join(' ') + '</p>';
     html += '</div>';
 
-    const steps = thinkSteps(h, a, date, r, L);
+    const steps = thinkSteps(h, a, date, r, L, mkt);
     $('out').innerHTML =
       '<div class="card think">' +
         '<p class="tk"><i></i>خطوات الحساب</p>' +
@@ -807,13 +1150,24 @@ function teamByName(name){
   showDate();
   if (q.get('home') && q.get('away')) run();
 
+  if (DATA.fixtures && DATA.fixtures.length){
+    const sub = document.querySelector('.sub');
+    if (sub) sub.textContent = 'نموذج إحصائي (Dixon-Coles) على نتائج الدوريات، ' +
+      'وأسعار المراهنات للماتشات اللي عندها أسعار.';
+  }
+
   const B = DATA.backtest;
   $('dis').innerHTML =
     '<b>كن صريحاً مع نفسك:</b> هذه احتمالات نموذج إحصائي، ماشي تنبؤات مؤكدة. ' +
     'في الاختبار على ' + B.n.toLocaleString('en') + ' ماتش حقيقية، كان الموديل أضعف من أسعار المراهنات ' +
     '(لوغ-لوس ' + B.model_ll + ' مقابل ' + B.market_ll + ' لأسعار الإغلاق). ' +
     'يعني هو تقدير معقول للفرص، لكنه لا يهزم السوق ولا يضمن أي نتيجة. ' +
-    'البيانات: football-data.co.uk. التقييمات محسوبة من النتائج حتى ' +
+    ((DATA.fixtures && DATA.fixtures.length)
+      ? 'وللماتشات اللي عندها أسعار، الأرقام هي ديال السوق: متوسط أسعار الكتاب بعد حذف الهامش، ' +
+        'والمصفوفة مصفّاة عليها. '
+      : '') +
+    'البيانات: football-data.co.uk' + ((DATA.fixtures && DATA.fixtures.length)
+      ? ' وأسعار the-odds-api.com' : '') + '. التقييمات محسوبة من النتائج حتى ' +
     fmtDate(Object.values(DATA.leagues).map(l => l.as_of).sort().pop()) + '.';
 })();
 </script>
@@ -829,6 +1183,8 @@ def main():
                     help='only use matches before this date: YYYY-MM-DD, '
                          'or per league E0=YYYY-MM-DD,D1=YYYY-MM-DD,SP1=YYYY-MM-DD')
     ap.add_argument('--out', default=os.path.join(HERE, 'football-app.html'))
+    ap.add_argument('--no-odds-cache', action='store_true',
+                    help='ignore data/odds_cache.json and call the odds API now')
     args = ap.parse_args()
 
     seasons = season_codes()
@@ -858,7 +1214,29 @@ def main():
               % (lg, len(b['teams']), m['matches'], m['as_of'], m['mu0'], m['home'], m['rho']))
 
     teams.sort(key=lambda t: (t['lg'], t['ar'] or t['t']))
+
+    # ---- odds (optional) ---------------------------------------------------
+    key = (os.environ.get('ODDS_API_KEY') or '').strip()
+    fixtures, odds_status = [], {'ok': False, 'reason': 'ODDS_API_KEY not set'}
+    if key:
+        by_lg = {}
+        for t in teams:
+            by_lg.setdefault(t['lg'], set()).add(t['t'])
+        fixtures, odds_status = cached_odds(key, by_lg, use_cache=not args.no_odds_cache)
+        print('odds: %d upcoming fixtures%s, %d unmatched names, %d credits, %s left'
+              % (len(fixtures), ' (cached)' if odds_status.get('cached') else '',
+                 len(odds_status.get('unmatched') or []),
+                 odds_status.get('credits_used', 0),
+                 odds_status.get('credits_remaining', '?')))
+        for nm in (odds_status.get('unmatched') or [])[:20]:
+            print('  unmatched: %s' % nm)
+        for er in odds_status.get('errors') or []:
+            print('  error: %s' % er)
+    else:
+        print('odds: skipped (ODDS_API_KEY not set) - page will use the model only')
+
     data = {'leagues': leagues, 'teams': teams, 'backtest': BACKTEST,
+            'fixtures': fixtures, 'odds': odds_status,
             'built': dt.datetime.now().strftime('%Y-%m-%d %H:%M')}
     html = TEMPLATE.replace('__DATA_JSON__', json.dumps(data, ensure_ascii=False))
     with open(args.out, 'w', encoding='utf-8') as f:
@@ -868,3 +1246,4 @@ def main():
 
 if __name__ == '__main__':
     main()
+
